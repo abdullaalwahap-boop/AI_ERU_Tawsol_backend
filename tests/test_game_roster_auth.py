@@ -362,8 +362,9 @@ def test_the_portal_honor_roll_has_no_invented_list():
     with open(path, "r", encoding="utf-8") as f:
         html = f.read()
     assert "C2_HONOR_ROLL_STUDENTS" not in html, "the invented honor roll is still in the page"
-    assert "لوحة الشرف متوقفة" in html, "a closed board must say so"
-    assert "سجّل الدخول" not in html.split("لوحة الشرف متوقفة")[1][:200], "the copy must not ask a signed-in teacher to sign in"
+    assert html.count("لوحة الشرف متوقفة") == 2, "both closed-board paths must say the board is off"
+    assert "لوحة الشرف غير متاحة" not in html, "the old copy must be gone from both paths"
+    assert "سجّل الدخول بحساب معلم" not in html, "the copy must not ask a signed-in teacher to sign in"
     assert "credentials: 'same-origin'" in html, "the portal must carry the session it holds"
 
 
