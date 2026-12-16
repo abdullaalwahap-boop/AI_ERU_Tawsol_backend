@@ -759,10 +759,10 @@
             <div class="space-y-2">
               <div class="text-5xl crown-glow">👑</div>
               <h2 id="sum-title" class="text-2xl font-black text-white">
-                اكتملت الجلسة وحُفظت النقاط في سجل المعلم!
+                اكتملت الجلسة — النقاط لهذه الجلسة على هذا الجهاز
               </h2>
               <p id="sum-saved-note" class="text-xs sm:text-sm text-emerald-300 font-bold">
-                تمت إضافة النقاط وتحديث مركز الصدارة تلقائياً.
+                لم تُحفظ النتيجة في سجل المدرسة. النقاط والتاج لهذه الجلسة فقط.
               </p>
             </div>
 
@@ -840,7 +840,7 @@
               <span class="crown-glow">👑</span>
             </h2>
             <p class="text-xs text-slate-500 dark:text-slate-400">
-              يُحدث الرصيد فورياً بعد كل جولة تفاعلية ومتوافق مع جدول <code class="text-teal-600 dark:text-teal-400 font-bold font-mono">student_points_ledger</code> في Neon PostgreSQL 18.
+              يُحدَّث الرصيد على هذا الجهاز بعد كل جولة تفاعلية. حفظ النتائج في سجل المدرسة متوقف مؤقتاً حتى يتم التحقق من هوية المعلم.
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -2181,35 +2181,13 @@
 
       recordStudentResult(state.studentName, state.score, accuracy, wonCrown, topic);
 
-      // Persist attempt to Neon PostgreSQL live backend
-      const courseId = $("sel-course-id")?.value || "C5";
-      fetch("/api/v1/games/attempts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          student_name: state.studentName,
-          topic: topic,
-          points_earned: state.score,
-          accuracy: accuracy,
-          awarded_crown: wonCrown,
-          course_id: courseId
-        })
-      })
-      .then((r) => r.json())
-      .then((res) => {
-        if (res && res.status === "success") {
-          $("sum-saved-note").textContent = `✓ تم حفظ +${state.score} نقطة${wonCrown ? " مع تاج صدارة 👑" : ""} للطالب «${state.studentName}» مباشرة في Neon PostgreSQL!`;
-          showToast(`✓ تم تحديث قاعدة بيانات Neon بنجاح للطالب «${state.studentName}»!`, "ok");
-        }
-      })
-      .catch((err) => {
-        console.warn("Neon DB async attempt sync:", err);
-      });
-
+      // The result stays in this session on this device. The server write is closed
+      // until a caller can be identified (see POST /api/v1/games/attempts), so the page
+      // must not claim a school-record save.
       $("sum-title").textContent = wonCrown
         ? `👑 ${state.studentName} يتصدّر الجلسة بالتاج الذهبي!`
         : `أحسنت يا ${state.studentName} — اكتملت الجلسة!`;
-      $("sum-saved-note").textContent = `تم حفظ +${state.score} نقطة${wonCrown ? " مع تاج صدارة 👑" : ""} للطالب «${state.studentName}» في سجل درجات المعلم.`;
+      $("sum-saved-note").textContent = `لم تُحفظ نتيجة «${state.studentName}» في سجل المدرسة — +${state.score} نقطة${wonCrown ? " وتاج صدارة 👑" : ""} لهذه الجلسة على هذا الجهاز فقط.`;
       $("sum-score").textContent = String(state.score);
       $("sum-acc").textContent = `${accuracy}%`;
       $("sum-streak").textContent = String(state.maxStreak);

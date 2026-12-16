@@ -154,6 +154,8 @@ def test_04_arena_students_attempts_and_ledger_flow(arena_db):
     assert stu_res.status_code == 200
     assert any(s["name"] == "Nour Student" for s in stu_res.json())
 
+    # The write path is closed until the caller can be identified: the round stays on
+    # the teacher's device for the session and nothing reaches the school record.
     att_res = client.post(
         "/api/v1/games/attempts",
         json={
@@ -165,13 +167,13 @@ def test_04_arena_students_attempts_and_ledger_flow(arena_db):
             "course_id": "C1",
         },
     )
-    assert att_res.status_code == 200
-    assert att_res.json()["crown_awarded"] is True
+    assert att_res.status_code == 410
+    assert "لم تُحفظ" in att_res.json()["detail"]
 
     led_res = client.get("/api/v1/games/ledger")
     assert led_res.status_code == 200
     assert led_res.json()["status"] == "success"
-    assert any(row["name"] == "Nour Student" and row["totalPoints"] >= 1250 for row in led_res.json()["ledger"])
+    assert not any(row["name"] == "Nour Student" for row in led_res.json()["ledger"])
 
 
 def test_05_arena_all_files_and_preset_topics_db_loading(arena_db):

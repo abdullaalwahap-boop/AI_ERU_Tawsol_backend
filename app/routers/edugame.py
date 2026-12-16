@@ -306,95 +306,26 @@ def get_game_students(material_id: str, db: Session = Depends(get_db)):
     return [GameStudentOut(**s) for s in DEFAULT_ROSTER]
 
 
-@router.post("/attempts", response_model=AttemptResultOut)
-def record_game_attempt(data: AttemptRecord, db: Session = Depends(get_db)):
-    """Persist student challenge results into Neon PostgreSQL."""
-    student_name = data.student_name.strip()
-    target_student = None
+@router.post("/attempts")
+def record_game_attempt(data: AttemptRecord):
+    """Refuse to persist a challenge result while the caller cannot be identified.
 
-    try:
-        # Match student by student_id or name
-        if data.student_id:
-            target_student = db.query(User).filter(User.user_id == data.student_id).first()
+    This route used to write a score row for a student resolved from a display name:
+    by id, then exact name, then substring, then "the first student account". Nothing
+    in the request proved who was calling, so a row could be created for a student who
+    never played, or attributed to the wrong student when a name did not match.
 
-        if not target_student:
-            target_student = (
-                db.query(User)
-                .filter(func.lower(User.name) == func.lower(student_name))
-                .first()
-            )
-
-        if not target_student:
-            # Try fuzzy/substring match
-            target_student = (
-                db.query(User)
-                .filter(User.name.ilike(f"%{student_name}%"))
-                .first()
-            )
-
-        # If student still not in database, fallback to first available STU user
-        if not target_student:
-            target_student = db.query(User).filter(User.type_code == "STU").first()
-
-        if target_student:
-            session_id = f"arena_{int(time.time())}_{target_student.user_id}"
-            correct_cnt = round(5 * (data.accuracy / 100.0))
-            meta = {
-                "source": "teacher_gateway_arena",
-                "topic": data.topic,
-                "course_id": data.course_id or "",
-                "accuracy": data.accuracy,
-                "crown": data.awarded_crown,
-                "points": data.points_earned,
-                "student_display_name": student_name,
-                "teacher_name": data.teacher_name or "WE School Teacher",
-            }
-
-            attempt = QuizStudentAttempt(
-                session_id=session_id,
-                quiz_log_id=None,
-                student_id=target_student.user_id,
-                score=float(data.points_earned),
-                total_questions=5,
-                correct_count=correct_cnt,
-                answers_json=json.dumps(meta, ensure_ascii=False),
-            )
-            db.add(attempt)
-            db.commit()
-            db.refresh(attempt)
-
-            # Query updated stats for this student
-            total_pts = (
-                db.query(func.sum(QuizStudentAttempt.score))
-                .filter(QuizStudentAttempt.student_id == target_student.user_id)
-                .scalar()
-                or 0
-            )
-            return AttemptResultOut(
-                status="success",
-                student_name=student_name,
-                points_added=data.points_earned,
-                crown_awarded=data.awarded_crown,
-                accuracy=data.accuracy,
-                topic=data.topic,
-                total_points=int(total_pts),
-                total_crowns=1 if data.awarded_crown else 0,
-            )
-
-    except Exception as e:
-        db.rollback()
-        logger.error(f"Error persisting game attempt: {e}")
-
-    # Fallback response so teacher presentation is never interrupted
-    return AttemptResultOut(
-        status="success",
-        student_name=student_name,
-        points_added=data.points_earned,
-        crown_awarded=data.awarded_crown,
-        accuracy=data.accuracy,
-        topic=data.topic,
-        total_points=data.points_earned,
-        total_crowns=1 if data.awarded_crown else 0,
+    Until the caller carries a staff session and the student is named by id, the route
+    refuses rather than guesses. The classroom round stays on the teacher's device for
+    the session and nothing is written to the school record. The quiz submission path
+    is a separate route with its own review and is unchanged here.
+    """
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail=(
+            "لم تُحفظ نتيجة التحدي في سجل المدرسة: حفظ نتائج التحدي متوقف مؤقتاً حتى "
+            "يتم التحقق من هوية المعلم. النقاط محفوظة على جهاز المعلم لهذه الجلسة فقط."
+        ),
     )
 
 
