@@ -7,6 +7,8 @@ with no credential at all and returned persisted student rows.
 
 from types import SimpleNamespace
 
+from fastapi import HTTPException, Response
+
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import sessionmaker
@@ -215,39 +217,21 @@ def test_a_teaching_ta_gets_the_roster_and_an_unrelated_teacher_is_refused(db):
 # return it answered with DEFAULT_ROSTER, fourteen invented students with invented points. It is
 # staff only now, and a failure is a failure.
 
-def _ledger(db, user, headers=None):
-    from fastapi import Response
-
-    from app.routers.edugame import get_game_ledger
-
-    request = SimpleNamespace(headers=headers or {})
-    return get_game_ledger(request=request, response=Response(), db=db, current_user=user)
-
-
-def test_the_ledger_answers_an_empty_school_with_no_rows(db):
-    """No attempts is an empty board, not fourteen invented students."""
+def test_the_school_wide_board_is_switched_off(db):
+    """410 for a staff caller, and the invented board is not in the module at all."""
     import app.routers.edugame as edugame
 
-    payload = _ledger(db, db.get(User, 2))
-    assert payload["ledger"] == []
-    assert payload["count"] == 0
-    assert payload["source"] == "database"
+    with pytest.raises(HTTPException) as caught:
+        edugame.get_game_ledger(
+            request=SimpleNamespace(headers={}), response=Response(), db=db,
+            current_user=db.get(User, 2),
+        )
+    assert caught.value.status_code == 410
     assert not hasattr(edugame, "DEFAULT_ROSTER")
 
 
-def test_the_ledger_answers_503_when_the_query_fails():
-    from fastapi import HTTPException
-
-    class Broken:
-        def query(self, *a, **k):
-            raise RuntimeError("db down")
-
-    with pytest.raises(HTTPException) as caught:
-        _ledger(Broken(), SimpleNamespace(type_code="DR", user_id=2))
-    assert caught.value.status_code == 503
-
-
-def test_the_ledger_refuses_an_anonymous_caller_and_a_student(tmp_path, monkeypatch):
+def test_the_board_refuses_anonymous_a_student_and_staff_alike(tmp_path, monkeypatch):
+    """401 without a credential, 403 without the role, 410 with it - the board is off for all."""
     from fastapi.testclient import TestClient
 
     from app.core.security import create_access_token
@@ -278,15 +262,75 @@ def test_the_ledger_refuses_an_anonymous_caller_and_a_student(tmp_path, monkeypa
         assert client.get("/api/v1/games/ledger",
                           headers={"Authorization": f"Bearer {student}"}).status_code == 403
         teacher = create_access_token({"sub": "2", "type_code": "DR", "role": "teacher"})
-        allowed = client.get("/api/v1/games/ledger",
-                             headers={"Authorization": f"Bearer {teacher}"})
-        assert allowed.status_code == 200
-        assert allowed.json()["ledger"] == []
+        closed = client.get("/api/v1/games/ledger",
+                            headers={"Authorization": f"Bearer {teacher}"})
+        assert closed.status_code == 410
+        assert "ledger" not in closed.json()
 
         # the browser session, with no token in storage
         client.cookies.set("admin_token", teacher)
-        assert client.get("/api/v1/games/ledger").status_code == 200
+        assert client.get("/api/v1/games/ledger").status_code == 410
         client.cookies.clear()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_a_student_row_carries_no_invented_profile_fields(db):
+    """Null stays null. The route used to fill a code, a department and a topic that no row had."""
+    from app.models.material import MaterialStudent
+
+    # uni_code is NOT NULL in the model, so the fields that can be absent are department and the
+    # topic, which only exists once an attempt carries one.
+    orphan = User(user_id=11, uni_code="10524399", name="طالب بلا قسم", email="o@we.edu.eg",
+                  password="x", type_code="STU", level=1, department=None)
+    db.add(orphan)
+    db.add(MaterialStudent(material_id="NET01", user_id=11))
+    db.commit()
+
+    rows = get_game_students("NET01", db=db, current_user=db.get(User, 2))
+    row = [r for r in rows if r.name == "طالب بلا قسم"][0]
+    assert row.uni_code == "10524399"
+    assert row.department is None
+    assert row.lastTopic is None
+    assert (row.totalPoints, row.crowns, row.rounds, row.accSum) == (0, 0, 0, 0)
+
+
+def test_the_roster_response_uses_the_published_field_names(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core.security import create_access_token
+    from app.db.base import Base as _Base
+    from app.main import app
+
+    engine = sa.create_engine(f"sqlite:///{tmp_path/'fields.db'}")
+    _Base.metadata.create_all(bind=engine)
+    session = sessionmaker(bind=engine)()
+    session.add_all([
+        UserType(code="DR", description="Doctor"), UserType(code="STU", description="Student"),
+        User(user_id=2, uni_code="DR002", name="د. سلمى", email="dr2@we.edu.eg",
+             password="x", type_code="DR", level=100),
+        User(user_id=3, uni_code="10524311", name="نور حسن", email="n1@we.edu.eg",
+             password="x", type_code="STU", level=1),
+        Material(material_id="NET01", name="شبكات", duration=3),
+        MaterialStudent(material_id="NET01", user_id=3),
+    ])
+    from app.models.material import MaterialTeacher
+    session.add(MaterialTeacher(material_id="NET01", user_id=2))
+    session.commit()
+    session.close()
+
+    import app.db.database as db_module
+    monkeypatch.setattr(db_module, "engine", engine, raising=False)
+    from app.core.dependencies import get_db as _get_db
+    app.dependency_overrides[_get_db] = lambda: sessionmaker(bind=engine)()
+    client = TestClient(app)
+    try:
+        teacher = create_access_token({"sub": "2", "type_code": "DR", "role": "teacher"})
+        rows = client.get("/api/v1/games/students/NET01",
+                          headers={"Authorization": f"Bearer {teacher}"}).json()
+        assert len(rows) == 1
+        assert set(rows[0]) == {"id", "name", "uni_code", "department", "totalPoints",
+                               "crowns", "rounds", "accSum", "lastTopic"}
     finally:
         app.dependency_overrides.clear()
 

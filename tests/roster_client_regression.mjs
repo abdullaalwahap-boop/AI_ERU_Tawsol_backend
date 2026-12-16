@@ -162,5 +162,34 @@ const table = (window) => text(window, "points-tbody");
   window.close();
 }
 
+// ------------------------- 7. an empty course is playable and says so, with nothing stored
+{
+  const { window } = load({ roster: { NET01: [] } });
+  await settle();
+  await window.loadCourseStudents("NET01");
+  await settle();
+  check("an empty course says nobody is enrolled", badge(window).includes("لا يوجد طلاب مسجلون"), badge(window));
+  check("an empty course renders an empty table", text(window, "kpi-students") === "0", text(window, "kpi-students"));
+  check("an empty course is not an error", !badge(window).includes("تعذر"), badge(window));
+  window.close();
+}
+
+// ------------------------- 8. a loaded roster is not written to storage anywhere
+{
+  const { window } = load({ roster: { NET01: [student("نور حسن")] } });
+  await settle();
+  await window.loadCourseStudents("NET01");
+  await settle();
+  const stored = [];
+  for (let i = 0; i < window.localStorage.length; i += 1) {
+    const key = window.localStorage.key(i);
+    stored.push(`${key}=${window.localStorage.getItem(key)}`);
+  }
+  const blob = stored.join("\n");
+  check("no storage key holds a student name", !blob.includes("نور حسن"), blob.slice(0, 160));
+  check("the legacy roster key stays deleted", window.localStorage.getItem(LEGACY_KEY) === null);
+  window.close();
+}
+
 console.log(failures === 0 ? "\nall cases held" : `\n${failures} case(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

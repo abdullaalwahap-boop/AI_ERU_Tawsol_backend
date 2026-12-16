@@ -179,13 +179,13 @@ def test_04_arena_students_attempts_and_ledger_flow(arena_db):
     assert att_res.status_code == 410
     assert "لم تُحفظ" in att_res.json()["detail"]
 
-    # the board is staff-only: no session is refused, the TA reads an empty board
+    # the school-wide board is switched off: no session is 401, a staff session is 410, and the
+    # refused attempt therefore has no surface to appear on
     assert client.get("/api/v1/games/ledger").status_code == 401
     led_res = client.get("/api/v1/games/ledger",
                          headers={"Authorization": f"Bearer {staff_token}"})
-    assert led_res.status_code == 200
-    assert led_res.json()["status"] == "success"
-    assert not any(row["name"] == "Nour Student" for row in led_res.json()["ledger"])
+    assert led_res.status_code == 410
+    assert "ledger" not in led_res.json()
 
 
 def test_05_arena_all_files_and_preset_topics_db_loading(arena_db):

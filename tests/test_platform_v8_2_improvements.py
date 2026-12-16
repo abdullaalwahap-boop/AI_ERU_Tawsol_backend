@@ -32,12 +32,12 @@ def test_telemetry_header_and_admin_endpoint():
     assert "p95_ms" in body and "avg_ms" in body and "error_rate_pct" in body
 
 
-def test_ledger_etag_304_not_modified(tmp_path):
-    """The board's ETag behaviour, on a seeded database and as a staff caller.
+def test_the_ledger_is_switched_off(tmp_path):
+    """The board's ETag behaviour retired with the board.
 
-    This test used to run against an unseeded database and pass, because a failed query answered
-    with DEFAULT_ROSTER. With that stand-in gone the route needs a real account and a real table,
-    so the test brings both.
+    This used to assert a 200 with an ETag and a 304 on a matching If-None-Match, and it passed
+    on an unseeded database because a failed query answered with DEFAULT_ROSTER. The board is now
+    410 for every caller, so there is no body to tag.
     """
     import sqlalchemy as sa
     from sqlalchemy.orm import sessionmaker
@@ -46,12 +46,11 @@ def test_ledger_etag_304_not_modified(tmp_path):
     from app.db.base import Base
     from app.models.user import User, UserType
 
-    engine = sa.create_engine(f"sqlite:///{tmp_path/'etag.db'}")
+    engine = sa.create_engine(f"sqlite:///{tmp_path/'off.db'}")
     Base.metadata.create_all(bind=engine)
     seed = sessionmaker(bind=engine)()
     seed.add_all([
         UserType(code="TA", description="Teaching assistant"),
-        UserType(code="STU", description="Student"),
         User(user_id=2, uni_code="TA002", name="م. هدى", email="ta2@we.edu.eg",
              password="x", type_code="TA", level=100),
     ])
@@ -62,12 +61,8 @@ def test_ledger_etag_304_not_modified(tmp_path):
     client = TestClient(app)
     staff = {"Authorization": f"Bearer {create_access_token({'sub': '2', 'type_code': 'TA', 'role': 'teacher'})}"}
     r1 = client.get("/api/v1/games/ledger", headers=staff)
-    assert r1.status_code == 200
-    etag = r1.headers.get("ETag")
-    assert etag
-
-    r2 = client.get("/api/v1/games/ledger", headers={**staff, "If-None-Match": etag})
-    assert r2.status_code == 304
+    assert r1.status_code == 410
+    assert r1.headers.get("ETag") is None
 
 
 def test_html_v8_2_features_present():

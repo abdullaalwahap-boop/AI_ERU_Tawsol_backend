@@ -104,16 +104,16 @@ def test_no_row_is_written_for_a_name_that_matches_nothing(arena_db):
         db.close()
 
 
-def test_the_ledger_does_not_gain_the_refused_attempt(arena_db):
+def test_the_board_is_closed_so_a_refused_attempt_cannot_show_up_anywhere(arena_db):
     from app.core.security import create_access_token
 
     client = TestClient(app)
     client.post("/api/v1/games/attempts", json=_attempt_body())
-    # The board is staff-only in this bundle, so the check is made as the TA who teaches C1.
+    # The board is switched off in this candidate, so the refused attempt has no surface at all.
     staff = create_access_token({"sub": "2", "type_code": "TA", "role": "teacher"})
     res = client.get("/api/v1/games/ledger", headers={"Authorization": f"Bearer {staff}"})
-    assert res.status_code == 200
-    assert not any(row["name"] == "Nour Student" for row in res.json()["ledger"])
+    assert res.status_code == 410
+    assert "ledger" not in res.json()
 
 
 def test_the_page_no_longer_submits_or_claims_a_school_record_save():

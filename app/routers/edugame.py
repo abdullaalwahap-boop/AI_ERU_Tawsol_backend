@@ -19,7 +19,8 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 
 from app.db.database import get_db
-from app.core.dependencies import require_staff
+from app.core.dependencies import get_current_user, require_staff
+from app.core.security import get_current_user_id
 from app.models.user import User
 from app.models.material import Material, MaterialStudent, MaterialTeacher
 from app.models.quiz_log import QuizStudentAttempt
@@ -203,32 +204,28 @@ def _staff_from_either_carrier(
 ) -> User:
     """The signed-in staff account, from the bearer token or from the session cookie.
 
-    The shared guard at this commit reads only the Authorization header, while login issues an
-    HttpOnly `admin_token` cookie. A page that has no token in storage still has that cookie, so
-    this route accepts either carrier rather than forcing the page to keep a token in storage.
-    Nothing else changes: the role is still decided from the account row, and no credential is
-    401 while a signed-in account without the role is 403.
-    """
-    from app.core.security import decode_token
+    Only the carrier is decided here. The validation is the shared one, called unchanged:
+    `get_current_user_id` decodes the token, refuses a reset-purpose token and requires a
+    subject; `get_current_user` loads the account row; `require_staff` decides the role from
+    that row. Nothing about the answer depends on a claim inside the token beyond the subject.
 
-    token = credentials.credentials if credentials and credentials.credentials else None
+    The carrier matters at this commit because the shared `bearer_scheme` reads only the
+    Authorization header while login issues an HttpOnly `admin_token` cookie, so a page with no
+    token in storage would be refused its own roster. A missing credential is 401 and a
+    signed-in account without the role is 403, as in the shared guard.
+    """
+    token = None
+    if credentials and credentials.credentials:
+        token = credentials.credentials
     if not token:
         token = request.cookies.get("admin_token")
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required.",
                             headers={"WWW-Authenticate": "Bearer"})
-    payload = decode_token(token)
-    if payload.get("purpose") == "reset" or payload.get("sub") is None:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
-    account = db.query(User).filter(User.user_id == int(payload["sub"])).first()
-    if account is None:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
-    if account.type_code not in ("DR", "TA", "ADM"):
-        raise HTTPException(
-            status_code=403,
-            detail="صلاحيات المعلم أو المشرف مطلوبة لتنفيذ هذا الإجراء.",
-        )
-    return account
+    user_id = get_current_user_id(
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    )
+    return require_staff(current_user=get_current_user(user_id=user_id, db=db))
 
 
 def _require_course_access(db: Session, material_id: str, current_user: User) -> None:
@@ -386,92 +383,19 @@ def get_game_ledger(
     db: Session = Depends(get_db),
     current_user: User = Depends(_staff_from_either_carrier),
 ):
-    """Return the aggregated points & crowns leaderboard for all students with ETag caching.
+    """The school-wide board is switched off.
 
-    Staff only. This route carried no authentication, and when the query raised or the school
-    had no attempts it answered with DEFAULT_ROSTER - fourteen invented students with invented
-    points. Both are gone: an unauthenticated caller gets 401, a signed-in account without a
-    staff role gets 403, and a failed query is 503 rather than a plausible board.
+    This route returned every student's name, points, crowns and last topic to any caller, and
+    when it had nothing to return it answered with DEFAULT_ROSTER, fourteen invented students.
+    A staff-only version still put every student's points in front of any doctor or TA in the
+    school, and the tables carry no school column, so a school-scoped version cannot be written
+    here. The board is therefore off: 410 for every caller, staff included. Nothing in the round
+    needs it - the play board is built from the students at the table - so a class still plays.
     """
-    payload = None
-    failed = False
-    try:
-        students = (
-            db.query(User)
-            .filter(User.type_code == "STU")
-            .limit(60)
-            .all()
-        )
-        if students:
-            student_ids = [s.user_id for s in students]
-            attempts = (
-                db.query(QuizStudentAttempt)
-                .filter(QuizStudentAttempt.student_id.in_(student_ids))
-                .all()
-            )
-
-            stats = {}
-            for att in attempts:
-                sid = att.student_id
-                if sid not in stats:
-                    stats[sid] = {"pts": 0, "crowns": 0, "rounds": 0, "acc": 0, "lastTopic": ""}
-                stats[sid]["pts"] += int(att.score or 0)
-                stats[sid]["rounds"] += 1
-                
-                crown = False
-                topic = ""
-                acc = 0
-                if att.answers_json:
-                    try:
-                        meta = json.loads(att.answers_json)
-                        if isinstance(meta, dict):
-                            crown = meta.get("crown", False)
-                            topic = meta.get("topic", "")
-                            acc = meta.get("accuracy", 0)
-                    except Exception:
-                        pass
-                if not acc and att.total_questions and att.correct_count:
-                    acc = round((att.correct_count / att.total_questions) * 100)
-                stats[sid]["acc"] += acc
-                if crown or att.score >= 1000:
-                    stats[sid]["crowns"] += 1
-                if topic:
-                    stats[sid]["lastTopic"] = topic
-
-            ledger = []
-            for s in students:
-                st = stats.get(s.user_id, None)
-                if st and st["rounds"] > 0:
-                    ledger.append({
-                        "id": str(s.user_id),
-                        "name": s.name,
-                        "totalPoints": st["pts"],
-                        "crowns": st["crowns"],
-                        "rounds": st["rounds"],
-                        "accSum": st["acc"],
-                        "lastTopic": st["lastTopic"] or "تطبيقات الشبكات",
-                    })
-
-            if ledger:
-                ledger.sort(key=lambda x: x["totalPoints"], reverse=True)
-                payload = {"status": "success", "source": "database", "ledger": ledger, "count": len(ledger)}
-    except Exception as e:
-        logger.warning(f"Error building game ledger from DB: {e}")
-        failed = True
-
-    if payload is None:
-        # No students, no attempts, or a query that failed. A failure is a failure, and an
-        # empty school is an empty board - neither is a list of students who do not exist.
-        if failed:
-            raise HTTPException(status_code=503, detail="تعذر تحميل لوحة النقاط الآن.")
-        payload = {"status": "success", "source": "database", "ledger": [], "count": 0}
-
-    etag = '"' + hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16] + '"'
-    if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
-    response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-cache"
-    return payload
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="لوحة النقاط المدرسية غير متاحة في هذه النسخة.",
+    )
 
 
 # ── File Analysis & Dynamic Grounded Quiz Generation ──────────────────────────
