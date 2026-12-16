@@ -150,7 +150,16 @@ def test_03_arena_all_game_modes_and_material_all_generation(arena_db):
 def test_04_arena_students_attempts_and_ledger_flow(arena_db):
     client = TestClient(app)
 
-    stu_res = client.get("/api/v1/games/students/C1")
+    # The roster is staff-only: no session is 401, a student is 403, and the TA who teaches
+    # the course reads it. This case used to assert a 200 with no credentials at all, which is
+    # what made the missing guard look like intended behaviour.
+    assert client.get("/api/v1/games/students/C1").status_code == 401
+    stu_token = create_access_token({"sub": "3", "type_code": "STU", "role": "student"})
+    assert client.get("/api/v1/games/students/C1",
+                      headers={"Authorization": f"Bearer {stu_token}"}).status_code == 403
+    staff_token = create_access_token({"sub": "2", "type_code": "TA", "role": "teacher"})
+    stu_res = client.get("/api/v1/games/students/C1",
+                         headers={"Authorization": f"Bearer {staff_token}"})
     assert stu_res.status_code == 200
     assert any(s["name"] == "Nour Student" for s in stu_res.json())
 
@@ -170,7 +179,10 @@ def test_04_arena_students_attempts_and_ledger_flow(arena_db):
     assert att_res.status_code == 410
     assert "لم تُحفظ" in att_res.json()["detail"]
 
-    led_res = client.get("/api/v1/games/ledger")
+    # the board is staff-only: no session is refused, the TA reads an empty board
+    assert client.get("/api/v1/games/ledger").status_code == 401
+    led_res = client.get("/api/v1/games/ledger",
+                         headers={"Authorization": f"Bearer {staff_token}"})
     assert led_res.status_code == 200
     assert led_res.json()["status"] == "success"
     assert not any(row["name"] == "Nour Student" for row in led_res.json()["ledger"])

@@ -12,6 +12,7 @@ import re
 import tempfile
 import logging
 from typing import Optional, List
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status, UploadFile, File, Form
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
@@ -30,23 +31,6 @@ from app.services.quiz_service.generator import generate_quiz
 router = APIRouter(prefix="/api/v1/games", tags=["Teacher Gateway Interactive Arena"])
 logger = logging.getLogger("uvicorn.error")
 
-# Fallback default roster for WE School Suez
-DEFAULT_ROSTER = [
-    {"id": "s01", "name": "أحمد محمود", "totalPoints": 1850, "crowns": 3, "rounds": 6, "accSum": 540, "lastTopic": "OSI 7-Layers"},
-    {"id": "s02", "name": "سارة خالد", "totalPoints": 1620, "crowns": 2, "rounds": 5, "accSum": 440, "lastTopic": "TCP/UDP Handshake"},
-    {"id": "s03", "name": "يوسف طارق", "totalPoints": 1480, "crowns": 1, "rounds": 5, "accSum": 420, "lastTopic": "IPv4 Subnetting"},
-    {"id": "s04", "name": "مريم علي", "totalPoints": 1390, "crowns": 1, "rounds": 4, "accSum": 360, "lastTopic": "VLAN Trunking"},
-    {"id": "s05", "name": "عمر شريف", "totalPoints": 1250, "crowns": 0, "rounds": 4, "accSum": 330, "lastTopic": "Python Netmiko"},
-    {"id": "s06", "name": "نور الدين", "totalPoints": 1100, "crowns": 0, "rounds": 4, "accSum": 310, "lastTopic": "Linux Permissions"},
-    {"id": "s07", "name": "سلمى إبراهيم", "totalPoints": 980, "crowns": 0, "rounds": 3, "accSum": 250, "lastTopic": "DNS & DHCP"},
-    {"id": "s08", "name": "مصطفى كامل", "totalPoints": 920, "crowns": 0, "rounds": 3, "accSum": 240, "lastTopic": "ACLs Security"},
-    {"id": "s09", "name": "زياد حسن", "totalPoints": 850, "crowns": 0, "rounds": 3, "accSum": 230, "lastTopic": "Cisco IOS"},
-    {"id": "s10", "name": "فريدة كريم", "totalPoints": 780, "crowns": 0, "rounds": 2, "accSum": 170, "lastTopic": "Fiber Optic"},
-    {"id": "s11", "name": "حمزة هشام", "totalPoints": 720, "crowns": 0, "rounds": 2, "accSum": 160, "lastTopic": "OSI Model"},
-    {"id": "s12", "name": "آية طه", "totalPoints": 680, "crowns": 0, "rounds": 2, "accSum": 155, "lastTopic": "IPv6 Intro"},
-    {"id": "s13", "name": "مالك عصام", "totalPoints": 610, "crowns": 0, "rounds": 2, "accSum": 150, "lastTopic": "Routing Protocols"},
-    {"id": "s14", "name": "ندى سامح", "totalPoints": 550, "crowns": 0, "rounds": 2, "accSum": 140, "lastTopic": "Switching loops"},
-]
 
 DEFAULT_COURSES = [
     {"material_id": "C5", "name": "Programming (C5)", "description": "هندسة البرمجيات والبرمجة المتقدمة", "duration": 48, "department": "Programming & Software"},
@@ -209,33 +193,93 @@ def get_game_course_files(
     return []
 
 
+_optional_bearer = HTTPBearer(auto_error=False)
+
+
+def _staff_from_either_carrier(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_optional_bearer),
+    db: Session = Depends(get_db),
+) -> User:
+    """The signed-in staff account, from the bearer token or from the session cookie.
+
+    The shared guard at this commit reads only the Authorization header, while login issues an
+    HttpOnly `admin_token` cookie. A page that has no token in storage still has that cookie, so
+    this route accepts either carrier rather than forcing the page to keep a token in storage.
+    Nothing else changes: the role is still decided from the account row, and no credential is
+    401 while a signed-in account without the role is 403.
+    """
+    from app.core.security import decode_token
+
+    token = credentials.credentials if credentials and credentials.credentials else None
+    if not token:
+        token = request.cookies.get("admin_token")
+    if not token:
+        raise HTTPException(status_code=401, detail="Authentication required.",
+                            headers={"WWW-Authenticate": "Bearer"})
+    payload = decode_token(token)
+    if payload.get("purpose") == "reset" or payload.get("sub") is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    account = db.query(User).filter(User.user_id == int(payload["sub"])).first()
+    if account is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    if account.type_code not in ("DR", "TA", "ADM"):
+        raise HTTPException(
+            status_code=403,
+            detail="صلاحيات المعلم أو المشرف مطلوبة لتنفيذ هذا الإجراء.",
+        )
+    return account
+
+
+def _require_course_access(db: Session, material_id: str, current_user: User) -> None:
+    """ADM reads any course; a doctor or TA must be assigned to this one.
+
+    Same rule the course material routes apply, written here because the arena's roster is the
+    first place it is enforced on a read of student rows.
+    """
+    if current_user.type_code == "ADM":
+        return
+    clean = (material_id or "").strip()
+    if not clean or clean.lower() in ("all", "default", "none"):
+        raise HTTPException(status_code=400, detail="مقرر غير محدد")
+    teaches = (
+        db.query(MaterialTeacher)
+        .filter(MaterialTeacher.material_id == clean,
+                MaterialTeacher.user_id == current_user.user_id)
+        .first()
+    )
+    if teaches is None:
+        raise HTTPException(
+            status_code=403,
+            detail="هذا المقرر ليس من مقررات هذا المعلم.",
+        )
+
 @router.get("/students/{material_id}", response_model=List[GameStudentOut])
-def get_game_students(material_id: str, db: Session = Depends(get_db)):
-    """Return enrolled students for the selected course with their game stats."""
+def get_game_students(
+    material_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_staff_from_either_carrier),
+):
+    """Return enrolled students for the selected course with their game stats.
+
+    Staff **and** the course: this route carried no dependency, the router carried none and no
+    middleware enforced authentication, so a request with no credential at all could list a
+    course's students with their codes and game statistics. A staff account that does not teach
+    the course is refused too - an administrator may read any course, a teacher only their own.
+    """
+    _require_course_access(db, material_id, current_user)
+    clean_mat_id = material_id.strip()
     try:
-        students_query = None
-        clean_mat_id = material_id.strip()
-
-        if clean_mat_id and clean_mat_id.lower() not in ("all", "default", "none"):
-            # Enrolled in specific material
-            enrollments = (
-                db.query(MaterialStudent)
-                .options(joinedload(MaterialStudent.student))
-                .filter(MaterialStudent.material_id == clean_mat_id)
-                .all()
-            )
-            if enrollments:
-                students_query = [en.student for en in enrollments if en.student]
-
-        # If no enrollments found for this specific material, fetch general students
-        if not students_query:
-            students_query = (
-                db.query(User)
-                .filter(User.type_code == "STU")
-                .order_by(User.user_id)
-                .limit(40)
-                .all()
-            )
+        enrollments = (
+            db.query(MaterialStudent)
+            .options(joinedload(MaterialStudent.student))
+            .filter(MaterialStudent.material_id == clean_mat_id)
+            .all()
+        )
+        # This course's students, and nobody else. There used to be a fallback here that
+        # returned the first 40 student accounts when the course had no enrolments, so a
+        # course nobody enrolled in displayed a class of unrelated students.
+        students_query = [en.student for en in enrollments if en.student]
 
         if students_query:
             # Calculate stats from QuizStudentAttempt for these students
@@ -280,18 +324,23 @@ def get_game_students(material_id: str, db: Session = Depends(get_db)):
 
             result = []
             for s in students_query:
-                st = stats.get(s.user_id, {"pts": 450 + (s.user_id % 7) * 120, "crowns": 1 if s.user_id % 5 == 0 else 0, "rounds": 2, "acc": 160, "lastTopic": "شبكات الحوسبة"})
+                # No attempts is no attempts. This used to invent a score, crowns, rounds
+                # and accuracy from the account id, so a student who never played appeared
+                # with a full record.
+                st = stats.get(s.user_id, {"pts": 0, "crowns": 0, "rounds": 0, "acc": 0, "lastTopic": ""})
                 result.append(
                     GameStudentOut(
                         id=str(s.user_id),
                         name=s.name,
-                        uni_code=s.uni_code or f"WE-2024-{s.user_id:03d}",
-                        department=s.department or "IT & Networks",
+                        # Absent stays absent: a fabricated code and department are what the
+                        # export and the roster audits found on three surfaces.
+                        uni_code=s.uni_code or None,
+                        department=s.department or None,
                         totalPoints=st["pts"],
                         crowns=st["crowns"],
                         rounds=st["rounds"],
                         accSum=st["acc"],
-                        lastTopic=st["lastTopic"] or "أساسيات تكنولوجيا المعلومات",
+                        lastTopic=st["lastTopic"] or None,
                     )
                 )
 
@@ -300,10 +349,11 @@ def get_game_students(material_id: str, db: Session = Depends(get_db)):
             return result
 
     except Exception as e:
+        # A database failure is a failure. This used to fall through to DEFAULT_ROSTER, a list
+        # of invented students with invented points, so an error looked like a loaded class.
         logger.warning(f"Error fetching game students from DB: {e}")
-
-    # Fallback to default roster
-    return [GameStudentOut(**s) for s in DEFAULT_ROSTER]
+        raise HTTPException(status_code=503, detail="تعذر تحميل كشف طلاب المقرر الآن.")
+    return []
 
 
 @router.post("/attempts")
@@ -330,9 +380,21 @@ def record_game_attempt(data: AttemptRecord):
 
 
 @router.get("/ledger")
-def get_game_ledger(request: Request, response: Response, db: Session = Depends(get_db)):
-    """Return the aggregated points & crowns leaderboard for all students with ETag caching."""
+def get_game_ledger(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_staff_from_either_carrier),
+):
+    """Return the aggregated points & crowns leaderboard for all students with ETag caching.
+
+    Staff only. This route carried no authentication, and when the query raised or the school
+    had no attempts it answered with DEFAULT_ROSTER - fourteen invented students with invented
+    points. Both are gone: an unauthenticated caller gets 401, a signed-in account without a
+    staff role gets 403, and a failed query is 503 rather than a plausible board.
+    """
     payload = None
+    failed = False
     try:
         students = (
             db.query(User)
@@ -395,9 +457,14 @@ def get_game_ledger(request: Request, response: Response, db: Session = Depends(
                 payload = {"status": "success", "source": "database", "ledger": ledger, "count": len(ledger)}
     except Exception as e:
         logger.warning(f"Error building game ledger from DB: {e}")
+        failed = True
 
     if payload is None:
-        payload = {"status": "success", "source": "default_roster", "ledger": DEFAULT_ROSTER, "count": len(DEFAULT_ROSTER)}
+        # No students, no attempts, or a query that failed. A failure is a failure, and an
+        # empty school is an empty board - neither is a list of students who do not exist.
+        if failed:
+            raise HTTPException(status_code=503, detail="تعذر تحميل لوحة النقاط الآن.")
+        payload = {"status": "success", "source": "database", "ledger": [], "count": 0}
 
     etag = '"' + hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16] + '"'
     if request.headers.get("if-none-match") == etag:

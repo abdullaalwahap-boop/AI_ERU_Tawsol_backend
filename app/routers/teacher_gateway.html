@@ -917,22 +917,6 @@
   <!-- ========================================================================= -->
   <script>
     // 1. Initial Classroom Roster (14 Students matching WE School Suez cohort)
-    const DEFAULT_ROSTER = [
-      { id: "s01", name: "أحمد محمود", totalPoints: 1850, crowns: 3, rounds: 6, accSum: 540, lastTopic: "OSI 7-Layers" },
-      { id: "s02", name: "سارة خالد", totalPoints: 1620, crowns: 2, rounds: 5, accSum: 440, lastTopic: "TCP/UDP Handshake" },
-      { id: "s03", name: "يوسف طارق", totalPoints: 1480, crowns: 1, rounds: 5, accSum: 420, lastTopic: "IPv4 Subnetting" },
-      { id: "s04", name: "مريم علي", totalPoints: 1390, crowns: 1, rounds: 4, accSum: 360, lastTopic: "VLAN Trunking" },
-      { id: "s05", name: "عمر شريف", totalPoints: 1250, crowns: 0, rounds: 4, accSum: 330, lastTopic: "Python Netmiko" },
-      { id: "s06", name: "نور الدين", totalPoints: 1100, crowns: 0, rounds: 4, accSum: 310, lastTopic: "Linux Permissions" },
-      { id: "s07", name: "سلمى إبراهيم", totalPoints: 980, crowns: 0, rounds: 3, accSum: 250, lastTopic: "DNS & DHCP" },
-      { id: "s08", name: "مصطفى كامل", totalPoints: 920, crowns: 0, rounds: 3, accSum: 240, lastTopic: "ACLs Security" },
-      { id: "s09", name: "زياد حسن", totalPoints: 850, crowns: 0, rounds: 3, accSum: 230, lastTopic: "Cisco IOS" },
-      { id: "s10", name: "فريدة كريم", totalPoints: 780, crowns: 0, rounds: 2, accSum: 170, lastTopic: "Fiber Optic" },
-      { id: "s11", name: "حمزة هشام", totalPoints: 720, crowns: 0, rounds: 2, accSum: 160, lastTopic: "OSI Model" },
-      { id: "s12", name: "آية طه", totalPoints: 680, crowns: 0, rounds: 2, accSum: 155, lastTopic: "IPv6 Intro" },
-      { id: "s13", name: "مالك عصام", totalPoints: 610, crowns: 0, rounds: 2, accSum: 150, lastTopic: "Routing Protocols" },
-      { id: "s14", name: "ندى سامح", totalPoints: 550, crowns: 0, rounds: 2, accSum: 140, lastTopic: "Switching loops" },
-    ];
 
     const LEDGER_KEY = "we_school_teacher_gateway_ledger_v3";
     const CROWN_SVG = `<svg class="crown-svg inline-block w-4 h-4 shrink-0 text-amber-400" viewBox="0 0 24 24" fill="currentColor" stroke="#78350F" stroke-width="1.2"><path d="M3 18h18l-1.5-10-4.5 4-3-6-3 6-4.5-4L3 18z"/></svg>`;
@@ -1144,7 +1128,7 @@
       uploadedFiles: [],
       fileAnalysis: null,
       courseFileAnalysis: null,
-      selectedStudent: DEFAULT_ROSTER[0],
+      selectedStudent: null,
       pack: null,
       activeQuestions: [],
       mode: "speed_challenge",
@@ -1432,78 +1416,80 @@
 
     async function loadCourseStudents(courseId) {
       const activeBadge = $("roster-active-badge");
+      // Clear first. A roster left in memory while the next request is in flight is a class
+      // from the previous course shown under the new one, which is how a refusal looked like
+      // a successful load.
+      state.ledger = [];
+      renderRosterSelect();
+      renderLedgerUI();
+      if (activeBadge) activeBadge.textContent = "جارٍ تحميل كشف المقرر...";
+      // The same keys the upload path already reads. The roster is staff-only now, so the
+      // page has to carry the session it already holds instead of relying on the route
+      // answering anyone.
+      const token =
+        localStorage.getItem("teacher_token") ||
+        sessionStorage.getItem("teacher_token") ||
+        localStorage.getItem("admin_token") ||
+        sessionStorage.getItem("admin_token");
       try {
-        const res = await fetch(`/api/v1/games/students/${encodeURIComponent(courseId)}`);
-        if (res.ok) {
-          const students = await res.json();
-          if (Array.isArray(students) && students.length > 0) {
-            state.ledger = students;
-            saveLedger();
-            renderRosterSelect();
-            renderLedgerUI();
-            if (activeBadge) activeBadge.textContent = `${students.length} طالباً بالمقرر`;
-            return;
-          }
+        // No token in storage is normal: login issues an HttpOnly cookie, and the route
+        // accepts that cookie. Only the header is conditional, the request is not.
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const res = await fetch(`/api/v1/games/students/${encodeURIComponent(courseId)}`,
+          { headers, credentials: "same-origin" });
+        // A 401 or 403 is an answer: the caller may not read this roster. It must not fall
+        // through to the cached roster below, which is how a refused request used to fill
+        // the page with a class from an earlier session.
+        if (!res.ok) throw new Error(`roster refused: ${res.status}`);
+        const students = await res.json();
+        if (!Array.isArray(students)) throw new Error("roster payload is not a list");
+        state.ledger = students;
+        saveLedger();
+        renderRosterSelect();
+        renderLedgerUI();
+        if (activeBadge) {
+          activeBadge.textContent = students.length
+            ? `${students.length} طالباً بالمقرر`
+            : "لا يوجد طلاب مسجلون في هذا المقرر";
         }
+        return;
       } catch (err) {
         console.warn("Error fetching course students:", err);
       }
-      fallbackLocalLedger();
+      state.ledger = [];
+      renderRosterSelect();
+      renderLedgerUI();
+      if (activeBadge) {
+        activeBadge.textContent = "تعذر تحميل كشف المقرر";
+      }
     }
 
-    // Ledger Management
+    // The school-wide board is not loaded here any more.
+    //
+    // This function used to fetch /api/v1/games/ledger every fifteen seconds and copy its rows
+    // into state.ledger - the same array the course roster renders from. The route answered
+    // anyone, and when it had nothing it answered with fourteen invented students, so the points
+    // table could show a school-wide class that had nothing to do with the selected course, and
+    // could refill itself after a refusal. The table now shows this course's roster only, which
+    // is the data this page is allowed to hold.
     function loadLedger() {
-      const headers = {};
-      if (state.ledgerEtag) headers["If-None-Match"] = state.ledgerEtag;
-      fetch("/api/v1/games/ledger", { headers })
-        .then((res) => {
-          if (res.status === 304) return null;
-          const etag = res.headers.get("ETag");
-          if (etag) state.ledgerEtag = etag;
-          return res.json();
-        })
-        .then((data) => {
-          if (data === null) return; // 304 Not Modified — keep current ledger
-          if (data && Array.isArray(data.ledger) && data.ledger.length > 0) {
-            state.ledger = data.ledger;
-            saveLedger();
-            renderRosterSelect();
-            renderLedgerUI();
-          } else {
-            fallbackLocalLedger();
-          }
-        })
-        .catch((err) => {
-          console.warn("Live ledger fetch fallback:", err);
-          fallbackLocalLedger();
-        });
+      // Deliberately does nothing: the roster is the only board this page shows.
     }
 
-    // Egress-friendly live leaderboard auto-sync (only when tab visible & viewing points/play)
-    setInterval(() => {
-      if (document.visibilityState === "visible" && (state.activeTab === "points" || state.activeTab === "play")) {
-        loadLedger();
-      }
-    }, 15000);
-
-    function fallbackLocalLedger() {
-      try {
-        const raw = localStorage.getItem(LEDGER_KEY);
-        const parsed = raw ? JSON.parse(raw) : null;
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          state.ledger = parsed;
-        } else {
-          state.ledger = [...DEFAULT_ROSTER];
-        }
-      } catch (_) {
-        state.ledger = [...DEFAULT_ROSTER];
-      }
+    // The roster is not stored and there is no stand-in for it. It used to be written to
+    // localStorage and, when that was empty, replaced by DEFAULT_ROSTER - eight named
+    // students with invented points who do not exist in the school. A failed or refused load
+    // now leaves the roster empty and says so, and the old storage key is deleted on load so
+    // a class of names does not survive the session that was allowed to read it.
+    function purgeLegacyLedger() {
+      try { localStorage.removeItem(LEDGER_KEY); } catch (_) {}
+      state.ledger = [];
       renderRosterSelect();
       renderLedgerUI();
     }
 
     function saveLedger() {
-      try { localStorage.setItem(LEDGER_KEY, JSON.stringify(state.ledger)); } catch (_) {}
+      // Deliberately does nothing: the roster lives in memory for the life of the page.
       renderLedgerUI();
     }
 
@@ -1512,7 +1498,7 @@
       sel.innerHTML = state.ledger.map((s, idx) => `
         <option value="${escapeHtml(s.name)}">${idx === 0 ? "👑 " : ""}${escapeHtml(s.name)} (${s.totalPoints} نقطة)</option>
       `).join("");
-      state.selectedStudent = state.ledger[0] || { name: "طالب WE", totalPoints: 0, crowns: 0 };
+      state.selectedStudent = state.ledger[0] || null;
     }
 
     function renderLedgerUI() {
@@ -2229,6 +2215,8 @@
     }
 
     function init() {
+      // Delete the roster this page used to write to storage, before anything renders.
+      purgeLegacyLedger();
       // Sync logged-in teacher from WE School portal session if present
       try {
         const saved = localStorage.getItem('teacher_user');
@@ -2382,9 +2370,10 @@
       $("btn-export-csv").addEventListener("click", exportLedgerCsv);
       $("btn-print-ledger").addEventListener("click", () => window.print());
       $("btn-reset-ledger").addEventListener("click", () => {
-        state.ledger = [...DEFAULT_ROSTER];
-        saveLedger();
-        showToast("تمت استعادة سجل الطلاب الافتراضي.", "info");
+        state.ledger = [];
+        renderRosterSelect();
+        renderLedgerUI();
+        showToast("تم تفريغ الكشف. اختر مقرراً لتحميل طلابه.", "info");
       });
       $("input-search-ledger").addEventListener("input", renderLedgerUI);
 

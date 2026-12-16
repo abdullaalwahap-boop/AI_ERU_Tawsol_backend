@@ -5750,26 +5750,19 @@
 
 
     // ── PUBLIC HONOR ROLL DATASET (CLASS C2 - WE SUEZ) ────────────────────────
-    const C2_HONOR_ROLL_STUDENTS = [
-      { rank: 1, id: "C2-STU-01", name: "يوسف أحمد إبراهيم", points: 142, badge: "قائد الابتكار البرمجي", badgeIcon: "fa-code", badgeColor: "amber", attendance: "100%", status: "تحسن استثنائي", note: "ابتكار خوارزمية فرز ذكية ومساعدة 4 زملاء" },
-      { rank: 2, id: "C2-STU-02", name: "عمر خالد عبد العزيز", points: 128, badge: "نجم حل المشكلات", badgeIcon: "fa-puzzle-piece", badgeColor: "indigo", attendance: "96%", status: "تحسن مستمر", note: "حل تحدي الشبكات العملي في زمن قياسي" },
-      { rank: 3, id: "C2-STU-03", name: "مصطفى محمود رضوان", points: 116, badge: "سفير التعاون والأخلاق", badgeIcon: "fa-heart-handshake", badgeColor: "emerald", attendance: "92%", status: "تحسن مستمر", note: "دعم الزملاء في إعداد بيئة التطوير" },
-      { rank: 4, id: "C2-STU-04", name: "عبد الله الشربيني", points: 98, badge: "التميز في شبكات WE", badgeIcon: "fa-network-wired", badgeColor: "purple", attendance: "95%", status: "تحسن مستمر", note: "توصيل وبرمجة راوتر Cisco بنجاح" },
-      { rank: 5, id: "C2-STU-05", name: "محمد طارق علي", points: 92, badge: "المبرمج المبدع", badgeIcon: "fa-laptop-code", badgeColor: "teal", attendance: "90%", status: "تحول نشط", note: "انتقل من الصمت للمشاركة الفعالة 100%" },
-      { rank: 6, id: "C2-STU-06", name: "كريم حسام الدين", points: 84, badge: "الالتزام والانضباط", badgeIcon: "fa-award", badgeColor: "cyan", attendance: "93%", status: "تحول نشط", note: "حضور مبكر وتسليم جميع الواجبات كاملة" },
-      { rank: 7, id: "C2-STU-07", name: "أحمد ياسر سليمان", points: 79, badge: "روح المبادرة", badgeIcon: "fa-fire", badgeColor: "rose", attendance: "88%", status: "تحول نشط", note: "مشاركة يومية وتفاعل نشط مع الأسئلة" },
-      { rank: 8, id: "C2-STU-08", name: "محمود سامح كمال", points: 74, badge: "المشارك المثالي", badgeIcon: "fa-comments", badgeColor: "blue", attendance: "86%", status: "تحسن مستمر", note: "طرح استفسارات هندسية عميقة في المعمل" },
-      { rank: 9, id: "C2-STU-09", name: "إبراهيم عادل فتحي", points: 68, badge: "الهمة والاجتهاد", badgeIcon: "fa-bolt", badgeColor: "amber", attendance: "85%", status: "تحول نشط", note: "أحد الطلاب التسعة الصامتين سابقاً" },
-      { rank: 10, id: "C2-STU-10", name: "زياد هاني مصطفى", points: 64, badge: "التركيز التقني", badgeIcon: "fa-bullseye", badgeColor: "indigo", attendance: "89%", status: "تحول نشط", note: "دقة عالية في تنفيذ كود بايثون" },
-      { rank: 11, id: "C2-STU-11", name: "حمزة شريف فؤاد", points: 58, badge: "المستكشف الرقمي", badgeIcon: "fa-compass", badgeColor: "emerald", attendance: "84%", status: "تحسن مستمر", note: "شغف استكشاف أدوات الذكاء الاصطناعي" },
-      { rank: 12, id: "C2-STU-12", name: "بلال وليد الشريف", points: 52, badge: "الانضباط الصفي", badgeIcon: "fa-user-shield", badgeColor: "violet", attendance: "82%", status: "تحسن مستمر", note: "التزام كامل بقواعد المعمل وسلامة الأجهزة" },
-      { rank: 13, id: "C2-STU-13", name: "أنس ناصر جودة", points: 48, badge: "نجم التطور", badgeIcon: "fa-chart-line", badgeColor: "teal", attendance: "80%", status: "تحسن مستمر", note: "أعلى معدل نمو أسبوعي (+34 نقطة)" },
-      { rank: 14, id: "C2-STU-14", name: "ياسين هشام عبد ربه", points: 41, badge: "المحاول الواعد", badgeIcon: "fa-seedling", badgeColor: "green", attendance: "78%", status: "دعم مستمر", note: "متابعة هادئة من الأخصائي وتحسن ملموس" }
-    ];
+    // The invented honor roll that used to live here is gone: it was fourteen named students
+    // with invented points, rendered whenever the live board refused or failed.
 
     async function fetchLiveHonorRoll() {
+      // The board is staff-only now. This page carries the session it already holds, and when
+      // the answer is a refusal it says so: the invented honor roll it used to fall back to was
+      // twenty named students with invented points who do not exist in the school.
+      const token = (typeof getToken === 'function' ? getToken() : localStorage.getItem('teacher_token')) || '';
       try {
-        const res = await fetch('/api/v1/games/ledger');
+        const res = await fetch('/api/v1/games/ledger', {
+          headers: token ? { Authorization: 'Bearer ' + token } : {},
+          credentials: 'same-origin',
+        });
         if (res.ok) {
           const data = await res.json();
           if (data && Array.isArray(data.ledger) && data.ledger.length > 0) {
@@ -5785,17 +5778,21 @@
               status: "متفوق",
               note: `أنجز ${s.rounds || 1} جولات تحدٍّ بدقة ${Math.round((s.accSum || 80) / Math.max(1, s.rounds || 1))}%`
             }));
+            window.__honorRollLive = liveList;
             renderHonorRollTable(liveList);
             return;
           }
         }
       } catch (e) {
-        console.warn("Live honor roll fetch fallback:", e);
+        console.warn("Live honor roll unavailable:", e);
       }
-      renderHonorRollTable(C2_HONOR_ROLL_STUDENTS);
+      const tbody = document.getElementById('honor-roll-table-body');
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-xs text-slate-400">لوحة الشرف غير متاحة لهذه الجلسة — سجّل الدخول بحساب معلم لعرضها.</td></tr>`;
+      }
     }
 
-    function renderHonorRollTable(list = C2_HONOR_ROLL_STUDENTS) {
+    function renderHonorRollTable(list = []) {
       const tbody = document.getElementById('honor-roll-table-body');
       if (!tbody) return;
 
@@ -5857,12 +5854,23 @@
     }
 
     function filterHonorRoll(val) {
+      // Filters work on the board that was actually loaded. They used to render
+      // the invented list this file used to carry, so a refusal was one click
+      // away from looking like a live honor roll again.
+      const live = window.__honorRollLive || [];
+      if (!live.length) {
+        const tbody = document.getElementById('honor-roll-table-body');
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-xs text-slate-400">لوحة الشرف غير متاحة لهذه الجلسة — سجّل الدخول بحساب معلم لعرضها.</td></tr>`;
+        }
+        return;
+      }
       if (val === 'top') {
-        renderHonorRollTable(C2_HONOR_ROLL_STUDENTS.slice(0, 3));
+        renderHonorRollTable(live.slice(0, 3));
       } else if (val === 'badges') {
-        renderHonorRollTable(C2_HONOR_ROLL_STUDENTS.filter(s => s.points >= 70));
+        renderHonorRollTable(live.filter(s => s.points >= 70));
       } else {
-        renderHonorRollTable(C2_HONOR_ROLL_STUDENTS);
+        renderHonorRollTable(live);
       }
     }
 
