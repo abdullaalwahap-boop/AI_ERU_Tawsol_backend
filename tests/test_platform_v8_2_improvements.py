@@ -32,14 +32,41 @@ def test_telemetry_header_and_admin_endpoint():
     assert "p95_ms" in body and "avg_ms" in body and "error_rate_pct" in body
 
 
-def test_ledger_etag_304_not_modified():
+def test_ledger_etag_304_not_modified(tmp_path):
+    """The board's ETag behaviour, on a seeded database and as a staff caller.
+
+    This test used to run against an unseeded database and pass, because a failed query answered
+    with DEFAULT_ROSTER. With that stand-in gone the route needs a real account and a real table,
+    so the test brings both.
+    """
+    import sqlalchemy as sa
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core.dependencies import get_db as _get_db
+    from app.db.base import Base
+    from app.models.user import User, UserType
+
+    engine = sa.create_engine(f"sqlite:///{tmp_path/'etag.db'}")
+    Base.metadata.create_all(bind=engine)
+    seed = sessionmaker(bind=engine)()
+    seed.add_all([
+        UserType(code="TA", description="Teaching assistant"),
+        UserType(code="STU", description="Student"),
+        User(user_id=2, uni_code="TA002", name="م. هدى", email="ta2@we.edu.eg",
+             password="x", type_code="TA", level=100),
+    ])
+    seed.commit()
+    seed.close()
+    app.dependency_overrides[_get_db] = lambda: sessionmaker(bind=engine)()
+
     client = TestClient(app)
-    r1 = client.get("/api/v1/games/ledger")
+    staff = {"Authorization": f"Bearer {create_access_token({'sub': '2', 'type_code': 'TA', 'role': 'teacher'})}"}
+    r1 = client.get("/api/v1/games/ledger", headers=staff)
     assert r1.status_code == 200
     etag = r1.headers.get("ETag")
     assert etag
 
-    r2 = client.get("/api/v1/games/ledger", headers={"If-None-Match": etag})
+    r2 = client.get("/api/v1/games/ledger", headers={**staff, "If-None-Match": etag})
     assert r2.status_code == 304
 
 
