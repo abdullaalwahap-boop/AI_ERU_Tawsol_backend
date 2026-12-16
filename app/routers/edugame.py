@@ -331,7 +331,7 @@ def get_game_students(
                         name=s.name,
                         # Absent stays absent: a fabricated code and department are what the
                         # export and the roster audits found on three surfaces.
-                        uni_code=s.uni_code or None,
+                        uni_code=s.uni_code,
                         department=s.department or None,
                         totalPoints=st["pts"],
                         crowns=st["crowns"],

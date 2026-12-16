@@ -191,5 +191,35 @@ const table = (window) => text(window, "points-tbody");
   window.close();
 }
 
+// ------------------------- 9. a round completes on an empty course, and says it is not saved
+{
+  const { window, calls } = load({ roster: { NET01: [] } });
+  await settle();
+  await window.loadCourseStudents("NET01");
+  await settle();
+  // `state` is a const in the page's script, so it is read through the page's own scope.
+  check("precondition: nothing is selected on an empty course",
+        window.eval("state.selectedStudent === null"), String(window.eval("String(state.selectedStudent)")));
+
+  // The teacher types the name in the picker's manual field, exactly as the page reads it.
+  window.document.getElementById("input-custom-name").value = "طالب تجريبي";
+  const typed = window.eval('($("input-custom-name").value || "").trim() || $("sel-student-roster").value || "طالب WE"');
+  check("the typed name is the one the page would use", typed === "طالب تجريبي", typed);
+
+  window.eval(`launchArena(CURRICULUM_PACKS.osi_layers, "speed_challenge", ${JSON.stringify(typed)})`);
+  window.eval("state.score = 320; state.correct = 4; state.maxStreak = 2; 1");
+  window.eval("finishGame()");
+  await settle();
+
+  const summary = window.document.getElementById("stage-summary");
+  check("the summary is visible after the round", !summary.classList.contains("hidden"));
+  check("a score renders", text(window, "sum-score") === "320", text(window, "sum-score"));
+  check("the note says the result is not saved to the school record",
+        text(window, "sum-saved-note").includes("لم تُحفظ") && text(window, "sum-saved-note").includes("سجل المدرسة"),
+        text(window, "sum-saved-note").slice(0, 120));
+  check("the round posts nothing", !calls.map((c) => c.url).join(" ").includes("/games/attempts"));
+  window.close();
+}
+
 console.log(failures === 0 ? "\nall cases held" : `\n${failures} case(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

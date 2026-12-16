@@ -295,6 +295,25 @@ def test_a_student_row_carries_no_invented_profile_fields(db):
     assert (row.totalPoints, row.crowns, row.rounds, row.accSum) == (0, 0, 0, 0)
 
 
+def test_a_blank_uni_code_renders_blank_and_does_not_break_the_course(db):
+    """`"" or None` would turn one blank code into a validation error and a 503 for the course.
+
+    The column is NOT NULL, so a blank string is the only way a code can be missing, and it has
+    to render as a blank string rather than be rewritten to null.
+    """
+    from app.models.material import MaterialStudent
+
+    blank = User(user_id=12, uni_code="", name="طالب بلا كود", email="b@we.edu.eg",
+                 password="x", type_code="STU", level=1, department=None)
+    db.add(blank)
+    db.add(MaterialStudent(material_id="NET01", user_id=12))
+    db.commit()
+
+    rows = get_game_students("NET01", db=db, current_user=db.get(User, 2))
+    row = [r for r in rows if r.name == "طالب بلا كود"][0]
+    assert row.uni_code == ""
+
+
 def test_the_roster_response_uses_the_published_field_names(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -343,7 +362,8 @@ def test_the_portal_honor_roll_has_no_invented_list():
     with open(path, "r", encoding="utf-8") as f:
         html = f.read()
     assert "C2_HONOR_ROLL_STUDENTS" not in html, "the invented honor roll is still in the page"
-    assert "لوحة الشرف غير متاحة" in html, "a refused board must say so"
+    assert "لوحة الشرف متوقفة" in html, "a closed board must say so"
+    assert "سجّل الدخول" not in html.split("لوحة الشرف متوقفة")[1][:200], "the copy must not ask a signed-in teacher to sign in"
     assert "credentials: 'same-origin'" in html, "the portal must carry the session it holds"
 
 
