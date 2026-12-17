@@ -314,7 +314,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
 
     def test_f3_03_endpoint_teacher_materials_scoped(self):
         """F3.3: GET /materials/teacher/3 returns only Dr. Jones's course (AI201)."""
-        resp = client.get("/materials/teacher/3")
+        resp = client.get("/materials/teacher/3", headers=auth_header(3))
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         ids = [m["material_id"] for m in data]
@@ -352,7 +352,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
 
     def test_f4_03_endpoint_student_materials_scoped(self):
         """F4.3: GET /materials/student/6 returns only Alice's course (AI201)."""
-        resp = client.get("/materials/student/6")
+        resp = client.get("/materials/student/6", headers=auth_header(6))
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         ids = [m["material_id"] for m in data]
@@ -757,7 +757,7 @@ class TestTier2BoundaryCases(unittest.TestCase):
 
     def test_b4_04_student_materials_endpoint_string_param(self):
         """B4.4: GET /materials/student/notanumber returns HTTP 422."""
-        resp = client.get("/materials/student/notanumber")
+        resp = client.get("/materials/student/notanumber", headers=auth_header(1))
         self.assertEqual(resp.status_code, 422)
 
     def test_b4_05_enrolled_student_with_empty_course_files(self):

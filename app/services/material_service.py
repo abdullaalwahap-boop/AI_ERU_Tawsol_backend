@@ -159,21 +159,8 @@ def get_material_students(db: Session, material_id: str) -> list[dict]:
                     "department": en.student.department or "IT & Networks",
                     "level": en.student.level or 1,
                 })
-    if not students:
-        all_stu = (
-            db.query(User)
-            .filter(User.type_code == "STU")
-            .order_by(User.user_id)
-            .limit(40)
-            .all()
-        )
-        for u in all_stu:
-            students.append({
-                "user_id": u.user_id,
-                "name": u.name,
-                "uni_code": u.uni_code or f"WE-{u.user_id}",
-                "department": u.department or "IT & Networks",
-                "level": u.level or 1,
-            })
+    # No fallback. There used to be one here that returned the first forty student accounts
+    # whenever the course had no enrolments, so an unknown or empty course id answered with a
+    # class of unrelated students. An empty course returns an empty list.
     return students
 

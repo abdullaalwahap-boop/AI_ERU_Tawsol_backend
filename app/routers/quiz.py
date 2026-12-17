@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.core.security import get_current_user_id
+from app.routers.edugame import _staff_from_either_carrier
 from app.models.content.material_file import MaterialFile
 from app.models.material import MaterialStudent
 from app.models.user import User
@@ -464,8 +465,15 @@ def submit_quiz_endpoint(
 def get_all_session_answers(
     session_id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(_staff_from_either_carrier),
 ):
-    """Retrieve all answers, explanations, and reference quotes for a session."""
+    """Retrieve all answers, explanations, and reference quotes for a session.
+
+    This returns the correct answer for every question in the session, so it is staff-only. The
+    route carried no dependency: the only caller is the teacher portal, and an anonymous request
+    reached the session lookup and answered 404 rather than 401, which is what an open route
+    looks like when the id happens not to exist.
+    """
     session = get_session(session_id)
     if session and not session.is_expired():
         return {
