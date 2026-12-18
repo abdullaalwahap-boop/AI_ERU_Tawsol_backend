@@ -130,7 +130,11 @@ def test_quiz_multiformat_grading_reads_question_type(isolated_db):
     assert r_eval.status_code == 200
     assert r_eval.json()["correct"] is True, "short_answer grading downgraded to MCQ!"
 
-    r_sub = client.post("/quiz/submit", json={"session_id": sid, "answers": {"1": "git checkout", "2": "2:B, 1:A"}})
+    r_sub = client.post(
+        "/quiz/submit",
+        json={"session_id": sid, "answers": {"1": "git checkout", "2": "2:B, 1:A"}},
+        headers={"Authorization": f"Bearer {create_access_token({'sub': '30', 'type': 'STU'})}"},
+    )
     assert r_sub.status_code == 200
     assert r_sub.json()["correct_count"] == 2
 

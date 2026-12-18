@@ -97,7 +97,7 @@ def test_quiz_submit_endpoint():
         "answers": {"1": "A", "2": "C"},  # 1 correct, 1 wrong
         "student_id": 5
     }
-    resp = client.post("/quiz/submit", json=payload)
+    resp = client.post("/quiz/submit", json=payload, headers={"Authorization": f"Bearer {get_student_token(5)}"})
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["total_questions"] == 2

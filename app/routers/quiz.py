@@ -8,7 +8,7 @@ from app.db.database import get_db
 from app.core.security import get_current_user_id
 from app.routers.edugame import _staff_from_either_carrier
 from app.models.content.material_file import MaterialFile
-from app.models.material import MaterialStudent
+from app.models.material import MaterialStudent, MaterialTeacher
 from app.models.user import User
 from app.models.quiz_log import QuizLog, QuizStudentAttempt
 from app.schemas.quiz import (
@@ -366,12 +366,106 @@ def evaluate_answer(
     )
 
 
+def _is_enrolled_in(db: Session, material_id: str, student_id: int) -> bool:
+    return (
+        db.query(MaterialStudent)
+        .filter(
+            MaterialStudent.material_id == material_id,
+            MaterialStudent.user_id == student_id,
+        )
+        .first()
+        is not None
+    )
+
+
+def _teaches_course(db: Session, material_id: str, staff_id: int) -> bool:
+    return (
+        db.query(MaterialTeacher)
+        .filter(
+            MaterialTeacher.material_id == material_id,
+            MaterialTeacher.user_id == staff_id,
+        )
+        .first()
+        is not None
+    )
+
+
+def _authorize_quiz_submit(
+    db: Session,
+    caller: User,
+    quiz_log: QuizLog | None,
+    requested_student_id: int | None,
+) -> int | None:
+    """Return the student id the attempt row belongs to, or None when no row may be written.
+
+    A student may only record their own attempt, and only while enrolled in the
+    course the quiz came from. Staff may record an attempt for an enrolled student
+    on a course they teach; without a student id they get a grading preview that
+    writes no attempt row.
+    """
+    course_id = quiz_log.course_id if quiz_log is not None else None
+
+    if caller.type_code == "STU":
+        if requested_student_id is not None and requested_student_id != caller.user_id:
+            raise HTTPException(
+                status_code=403,
+                detail="لا يمكنك تسجيل محاولة باسم طالب آخر.",
+            )
+        if course_id and not _is_enrolled_in(db, course_id, caller.user_id):
+            raise HTTPException(
+                status_code=403,
+                detail="أنت غير مسجل في المادة التي ينتمي إليها هذا الاختبار.",
+            )
+        return caller.user_id
+
+    if caller.type_code in _STAFF_TYPES:
+        teaches_course = bool(course_id) and _teaches_course(db, course_id, caller.user_id)
+        owns_quiz_log = quiz_log is not None and quiz_log.user_id == caller.user_id
+        if not teaches_course and not owns_quiz_log:
+            raise HTTPException(
+                status_code=403,
+                detail="هذا الاختبار ليس على مادة تدرّسها.",
+            )
+        if requested_student_id is None:
+            return None
+        if not teaches_course:
+            raise HTTPException(
+                status_code=403,
+                detail="لا يمكنك تسجيل محاولة طالب على مادة لا تدرّسها.",
+            )
+        student = db.query(User).filter(User.user_id == requested_student_id).first()
+        if student is None or student.type_code != "STU":
+            raise HTTPException(
+                status_code=422,
+                detail="الطالب المحدد غير موجود أو ليس حساب طالب.",
+            )
+        if not _is_enrolled_in(db, course_id, requested_student_id):
+            raise HTTPException(
+                status_code=422,
+                detail="الطالب المحدد غير مسجل في هذه المادة.",
+            )
+        return requested_student_id
+
+    raise HTTPException(
+        status_code=403,
+        detail="صلاحيات غير كافية لتسجيل محاولة اختبار.",
+    )
+
+
 @router.post("/submit", response_model=QuizSubmitResponse)
 def submit_quiz_endpoint(
     body: QuizSubmitRequest,
+    user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
     """Submits student answers for a complete quiz session and grades them."""
+    caller: User = db.query(User).filter(User.user_id == user_id).first()
+    if not caller:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    quiz_log = db.query(QuizLog).filter(QuizLog.session_id == body.session_id).first()
+    attempt_student_id = _authorize_quiz_submit(db, caller, quiz_log, body.student_id)
+
     questions_list = []
     session = get_session(body.session_id)
     if session and not session.is_expired():
@@ -386,7 +480,6 @@ def submit_quiz_endpoint(
                 "question_type": _resolve_question_format(q),
             })
 
-    quiz_log = db.query(QuizLog).filter(QuizLog.session_id == body.session_id).first()
     if not questions_list and quiz_log and quiz_log.questions_json:
         try:
             questions_list = json.loads(quiz_log.questions_json)
@@ -432,14 +525,14 @@ def submit_quiz_endpoint(
         if quiz_log:
             quiz_log.score = score_pct
             quiz_log.attempts_count = (quiz_log.attempts_count or 0) + 1
-            if body.student_id and not quiz_log.user_id:
-                quiz_log.user_id = body.student_id
+            if attempt_student_id and not quiz_log.user_id:
+                quiz_log.user_id = attempt_student_id
 
-        if body.student_id:
+        if attempt_student_id:
             attempt = QuizStudentAttempt(
                 session_id=body.session_id,
                 quiz_log_id=quiz_log.id if quiz_log else None,
-                student_id=body.student_id,
+                student_id=attempt_student_id,
                 score=score_pct,
                 total_questions=total_questions,
                 correct_count=correct_count,
